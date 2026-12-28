@@ -663,3 +663,31 @@ async fn audio_says_why_it_hears_nothing() {
     assert!(clip.frames.is_empty());
     assert_eq!(clip.stopped, Some(proto::CaptureState::Unsupported));
 }
+
+#[tokio::test]
+async fn telemetry_records_on_the_console_and_saves_a_csv() {
+    let (client, root) = start("tok").await;
+    let e = crate::telemetry::so_far(&client, crate::telemetry::Drawing::Always).await.err().unwrap().to_string();
+    assert!(e.contains("nothing recorded"), "{e}");
+
+    crate::telemetry::start(&client, 1.0, Some(250)).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(crate::telemetry::so_far(&client, crate::telemetry::Drawing::Always).await.unwrap().summary.running);
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let csv = root.join("run.csv");
+    let report = crate::telemetry::finish(&client, Some(csv.clone()), crate::telemetry::Drawing::Always).await.unwrap();
+    assert_eq!(report.summary.samples, 4);
+    assert_eq!(report.summary.power_mw.unwrap().average, 4000.0);
+    assert_eq!(report.summary.fps.as_ref().unwrap().average, 60.0);
+    assert_eq!(std::fs::read_to_string(&csv).unwrap().lines().count(), 5);
+    assert!(report.text().contains("1% low"), "{}", report.text());
+}
+
+#[tokio::test]
+async fn telemetry_longer_than_a_page_arrives_whole() {
+    let (client, root) = start("tok").await;
+    client.telemetry(proto::Request::TelemetryStart { interval_ms: 1, max_samples: 600 }).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let report = crate::telemetry::finish(&client, Some(root.join("long.csv")), crate::telemetry::Drawing::Always).await.unwrap();
+    assert_eq!(report.summary.samples, 600);
+}

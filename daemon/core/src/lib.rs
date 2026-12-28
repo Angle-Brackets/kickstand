@@ -21,6 +21,7 @@ pub mod sd;
 pub mod search;
 pub mod server;
 pub mod session;
+pub mod telemetry;
 pub mod tokens;
 pub mod tray;
 pub mod usb;

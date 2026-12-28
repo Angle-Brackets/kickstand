@@ -16,5 +16,8 @@ pub mod ns;
 pub mod pl;
 pub mod pm;
 pub mod power;
+pub mod published;
+pub mod salty;
+pub mod sensors;
 pub mod set;
 pub mod usbds;

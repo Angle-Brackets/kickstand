@@ -7,6 +7,8 @@ process quickly and safely:
 - **The next-load hook:** hbloader loads the new build directly instead of hbmenu.
 - **Cleanup:** threads still running are paused for good, and the thread stacks and JIT memory a build leaves
   behind are released. Otherwise they can crash the next build.
+- **Telemetry (optional):** `telemetry.h` tells `kickstand telemetry` about the app's frames, frame times and heap,
+  without SaltyNX. Two calls: `kickstand_frame()` and `kickstand_idle()`.
 
 | Your homebrew | Use | How |
 | - | - | - |

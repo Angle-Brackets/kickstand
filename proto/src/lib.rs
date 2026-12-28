@@ -91,7 +91,7 @@ pub mod hekate {
 }
 
 /// This side's protocol revision: bumped whenever a request or response is appended (see the module docs).
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// The oldest revision that still encodes every message the way this one does. Peers from this one up
 /// talk to each other; older ones are refused at [`Request::Hello`].
@@ -374,6 +374,17 @@ pub enum Request {
     /// in front: grc sends nothing to a new reader after one was stopped mid-Transfer. Answers
     /// [`Response::AudioCapture`], whose state is [`CaptureState::Held`] when nothing is left under way.
     CaptureHold { ms: u32 },
+    /// (32) Records power, CPU load, clocks, temperatures, memory and frame rate ([`telemetry`]) every
+    /// `interval_ms` until `max_samples` are held or [`Request::TelemetryStop`], dropping the previous
+    /// recording. It runs on the console alone, so the network can stay quiet meanwhile. Sysmodule only.
+    /// Answers [`Response::Telemetry`] without samples.
+    TelemetryStart { interval_ms: u32, max_samples: u32 },
+    /// (32) The recording's samples from number `from` (at most [`telemetry::MAX_PAGE`]), running or not.
+    /// Answers [`Response::Telemetry`].
+    TelemetryRead { from: u32 },
+    /// (32) Ends the recording, keeping its samples until the next one. Answers [`Response::Telemetry`]
+    /// without samples.
+    TelemetryStop,
 }
 
 /// What [`Request::Playback`] does.
@@ -480,6 +491,7 @@ impl Request {
             Request::CloseApp | Request::CloseApplet => "closing software",
             Request::HblOverride { .. } => "opening homebrew",
             Request::Resources => "checking memory use",
+            Request::TelemetryStart { .. } | Request::TelemetryRead { .. } | Request::TelemetryStop => "measuring power and load",
             Request::IramPeek { .. }
             | Request::MemoryMap
             | Request::ReadMemory { .. }
@@ -505,7 +517,7 @@ impl Request {
 pub const ROUTINE: [&str; 2] = ["connecting", "checking on the console"];
 
 /// What a client does without changing anything on the console ([`Request::describe`]).
-pub const LOOKING: [&str; 8] = [
+pub const LOOKING: [&str; 9] = [
     "reading files",
     "looking at the screen",
     "looking at installed software",
@@ -514,6 +526,7 @@ pub const LOOKING: [&str; 8] = [
     "placing the indicator",
     "recording the controller",
     "listening to audio",
+    "measuring power and load",
 ];
 
 /// Whether a request described as `doing` changes something on the console (input, launching or closing,
@@ -706,6 +719,8 @@ pub enum Response {
     AudioChunk(AudioChunk),
     /// (30) Answer to [`Request::VideoStream`].
     VideoChunk(VideoChunk),
+    /// (32) Answer to [`Request::TelemetryStart`], [`Request::TelemetryRead`] and [`Request::TelemetryStop`].
+    Telemetry(TelemetryPage),
 }
 
 /// Audio capture (protocol 30). The sysmodule reads the foreground application's sound from `grc:d`, the
@@ -1011,6 +1026,103 @@ pub struct ResourceUsage {
     pub limit: i64,
 }
 
+/// Telemetry recording (protocol 32): see [`Request::TelemetryStart`].
+pub mod telemetry {
+    pub const MIN_INTERVAL_MS: u32 = 250;
+    pub const MAX_INTERVAL_MS: u32 = 60_000;
+    /// An hour at one a second; a longer recording needs a longer interval. Bounds the sysmodule's memory.
+    pub const MAX_SAMPLES: u32 = 3_600;
+    /// Most samples in one [`super::Response::Telemetry`].
+    pub const MAX_PAGE: usize = 256;
+}
+
+/// Answer to the telemetry requests.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct TelemetryPage {
+    pub running: bool,
+    pub interval_ms: u32,
+    /// Samples held so far.
+    pub total: u32,
+    pub max_samples: u32,
+    /// What couldn't be read, and why (the first failure of each source).
+    pub problems: Vec<String>,
+    pub samples: Vec<TelemetrySample>,
+}
+
+/// One moment of a recording. Anything that couldn't be read is `None`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TelemetrySample {
+    /// Console uptime.
+    pub at_ms: u64,
+    /// How busy each CPU core was since the previous sample, in thousandths.
+    pub cores: [Option<u16>; 4],
+    pub battery: Option<BatterySample>,
+    /// Whether a charger (or the dock) is connected.
+    pub charger: Option<bool>,
+    /// Thousandths of a degree Celsius.
+    pub soc_mc: Option<i32>,
+    pub pcb_mc: Option<i32>,
+    /// CPU, GPU and memory clocks.
+    pub clocks_khz: [Option<u32>; 3],
+    pub app: Option<AppMemory>,
+    pub frames: Option<FrameSample>,
+    /// From an application that publishes it (see [`HeapSample`]).
+    pub heap: Option<HeapSample>,
+}
+
+/// The battery fuel gauge (MAX17050). Current is negative while discharging.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BatterySample {
+    pub current_ua: i32,
+    /// The gauge's own running average.
+    pub avg_current_ua: i32,
+    pub voltage_uv: u32,
+    /// Charge left, in 1/256 of a percent.
+    pub charge_256ths: u16,
+    pub remaining_uah: u32,
+}
+
+/// The running application's memory as the kernel counts it. libnx homebrew takes its whole heap at start,
+/// so this says little about how much of it is allocated: [`HeapSample`] does.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AppMemory {
+    pub pid: u64,
+    pub used: u64,
+    pub total: u64,
+}
+
+/// From homebrew linked with libkickstand's telemetry, else from the NX-FPS block in SaltyNX's shared memory.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameSample {
+    /// The block's own figures; 254 (and 25400) from libkickstand, which has none.
+    pub fps: u8,
+    /// Hundredths of a frame per second.
+    pub fps_avg_centi: u32,
+    /// Frames presented since the application started.
+    pub frame_number: u64,
+    /// In microseconds, the longest frame since the previous sample (libkickstand, the last 512 at most) or of
+    /// the last 10 (NX-FPS); 0 if they weren't timed one by one.
+    pub slowest_us: u32,
+    /// From libkickstand only.
+    pub timed: Option<TimedFrames>,
+}
+
+/// Frames that followed another without a rest between (the application had something to draw all along), and
+/// how long they took, since it started.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimedFrames {
+    pub frames: u64,
+    pub us: u64,
+}
+
+/// Allocated heap, from libkickstand's telemetry or homebrew that writes a "HEAP" block right after its NX-FPS block in SaltyNX's
+/// shared memory (offset 176: magic u32, size u32 = 24, used u64, total u64).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeapSample {
+    pub used: u64,
+    pub total: u64,
+}
+
 /// Whether the daemon is running as the real sysmodule or as a test NRO from hbmenu.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonKind {
@@ -1254,6 +1366,9 @@ mod tests {
                 Request::AudioStream { .. } => 59,
                 Request::VideoStream { .. } => 60,
                 Request::CaptureHold { .. } => 61,
+                Request::TelemetryStart { .. } => 62,
+                Request::TelemetryRead { .. } => 63,
+                Request::TelemetryStop => 64,
             }
         }
         fn response(r: &Response) -> u8 {
@@ -1290,6 +1405,7 @@ mod tests {
                 Response::AudioCapture(_) => 29,
                 Response::AudioChunk(_) => 30,
                 Response::VideoChunk(_) => 31,
+                Response::Telemetry(_) => 32,
             }
         }
         let s = || String::from("/a");
@@ -1356,6 +1472,9 @@ mod tests {
             Request::AudioStream { from: None, min_ms: 0, max_wait_ms: 0 },
             Request::VideoStream { restart: false },
             Request::CaptureHold { ms: 0 },
+            Request::TelemetryStart { interval_ms: 0, max_samples: 0 },
+            Request::TelemetryRead { from: 0 },
+            Request::TelemetryStop,
         ];
         for (i, req) in requests.iter().enumerate() {
             assert_eq!((request(req) as usize, encode(req).unwrap()[4]), (i, i as u8), "{req:?}");
@@ -1416,6 +1535,7 @@ mod tests {
                 dropped: 0,
                 state: CaptureState::Unsupported,
             }),
+            Response::Telemetry(TelemetryPage::default()),
         ];
         for (i, resp) in responses.iter().enumerate() {
             assert_eq!((response(resp) as usize, encode(resp).unwrap()[4]), (i, i as u8), "{resp:?}");
@@ -1449,6 +1569,34 @@ mod tests {
 mod size_tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn a_full_page_of_telemetry_fits_a_frame() {
+        let worst = TelemetrySample {
+            at_ms: u64::MAX,
+            cores: [Some(u16::MAX); 4],
+            battery: Some(BatterySample {
+                current_ua: i32::MIN,
+                avg_current_ua: i32::MIN,
+                voltage_uv: u32::MAX,
+                charge_256ths: u16::MAX,
+                remaining_uah: u32::MAX,
+            }),
+            charger: Some(true),
+            soc_mc: Some(i32::MIN),
+            pcb_mc: Some(i32::MIN),
+            clocks_khz: [Some(u32::MAX); 3],
+            app: Some(AppMemory { pid: u64::MAX, used: u64::MAX, total: u64::MAX }),
+            frames: Some(FrameSample { fps: u8::MAX, fps_avg_centi: u32::MAX, frame_number: u64::MAX, slowest_us: u32::MAX, timed: Some(TimedFrames { frames: u64::MAX, us: u64::MAX }) }),
+            heap: Some(HeapSample { used: u64::MAX, total: u64::MAX }),
+        };
+        let page = Response::Telemetry(TelemetryPage {
+            problems: vec!["x".repeat(200).into(); 8],
+            samples: vec![worst; telemetry::MAX_PAGE],
+            ..Default::default()
+        });
+        assert!(encode(&page).unwrap().len() - 4 <= MAX_FRAME);
+    }
 
     #[test]
     fn a_full_page_of_recorded_inputs_fits_a_frame() {

@@ -40,7 +40,9 @@ hosted_services = []
 highest_priority = 63
 lowest_priority = 16
 max_core_number = 3
-min_core_number = 3
+# Every core, for the telemetry sampler: the kernel only tells a core's idle time to a thread running on it.
+# All other threads stay on core 3 (main_thread_core_number, the default for new threads).
+min_core_number = 0
 kernel_version = "3.0"
 # svcDebugActiveProcess on any process, for the memory requests.
 force_debug = true

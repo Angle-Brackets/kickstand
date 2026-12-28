@@ -349,6 +349,7 @@ async fn handle(mut stream: TcpStream, console: &Console, id: u64) -> Result<()>
     let mut upload: Option<Upload> = None;
     let mut memory = mock_memory();
     let mut audio_replay: Option<(u64, u64)> = None;
+    let mut telemetry: MockRecording = None;
     let mut audio_volume: u8 = 80;
     let mut audio_muted: bool = false;
     // While this connection's Plays run back to back: the generation they started at.
@@ -614,6 +615,17 @@ async fn handle(mut stream: TcpStream, console: &Console, id: u64) -> Result<()>
                     .collect();
                 Response::Profile { app: MOCK_APP, elapsed_ms: duration_ms, ticks, samples }
             }
+            Request::TelemetryStart { interval_ms, max_samples } => {
+                telemetry = Some((std::time::Instant::now(), interval_ms, max_samples, None));
+                Response::Telemetry(mock_telemetry(telemetry, u32::MAX))
+            }
+            Request::TelemetryRead { from } => Response::Telemetry(mock_telemetry(telemetry, from)),
+            Request::TelemetryStop => {
+                if let Some((started, _, _, stopped @ None)) = &mut telemetry {
+                    *stopped = Some(started.elapsed());
+                }
+                Response::Telemetry(mock_telemetry(telemetry, u32::MAX))
+            }
             Request::AudioCapture => Response::AudioCapture(console.audio_capture()),
             Request::CaptureHold { .. } => Response::AudioCapture(proto::AudioCapture { state: proto::CaptureState::Held, ..console.audio_capture() }),
             Request::AudioReplay { duration_ms } => {
@@ -820,5 +832,47 @@ fn read(p: &Path, offset: u64, len: u32) -> Response {
             Response::Data { data: all[start..end].to_vec(), file_size: all.len() as u64 }
         }
         Err(e) => io_err(e),
+    }
+}
+
+/// A telemetry recording: when it started, its interval and most samples, and how long it ran if stopped.
+type MockRecording = Option<(std::time::Instant, u32, u32, Option<std::time::Duration>)>;
+
+/// A console drawing 4 W at 60 fps, with an application that leaks 1 MiB a sample.
+fn mock_telemetry(recording: MockRecording, from: u32) -> proto::TelemetryPage {
+    let Some((started, interval_ms, max_samples, stopped)) = recording else { return Default::default() };
+    let ran = stopped.unwrap_or_else(|| started.elapsed());
+    let total = ((ran.as_millis() / u128::from(interval_ms)) as u32).min(max_samples);
+    let samples = (from.min(total)..total).take(proto::telemetry::MAX_PAGE).map(|i| proto::TelemetrySample {
+        at_ms: 1_000_000 + u64::from(i) * u64::from(interval_ms),
+        cores: [Some(500), Some(250), Some(0), None],
+        battery: Some(proto::BatterySample {
+            current_ua: -1_000_000,
+            avg_current_ua: -1_000_000,
+            voltage_uv: 4_000_000,
+            charge_256ths: 80 * 256,
+            remaining_uah: 3_000_000,
+        }),
+        charger: Some(false),
+        soc_mc: Some(45_000),
+        pcb_mc: Some(40_000),
+        clocks_khz: [Some(1_020_000), Some(307_200), Some(1_331_200)],
+        app: Some(proto::AppMemory { pid: 0x80, used: 512 << 20, total: 3 << 30 }),
+        frames: Some(proto::FrameSample {
+            fps: 60,
+            fps_avg_centi: 5994,
+            frame_number: u64::from(i) * u64::from(interval_ms) * 60 / 1000,
+            slowest_us: 17_000,
+            timed: None,
+        }),
+        heap: Some(proto::HeapSample { used: (100 + u64::from(i)) << 20, total: 1 << 30 }),
+    });
+    proto::TelemetryPage {
+        running: stopped.is_none() && total < max_samples,
+        interval_ms,
+        total,
+        max_samples,
+        problems: Vec::new(),
+        samples: samples.collect(),
     }
 }
