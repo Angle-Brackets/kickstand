@@ -132,6 +132,23 @@ Depend on it by path or git (`kickstand-nx = { git = "https://github.com/Angle-B
 
 Limits: a paused thread stays in the process until hbloader ends (hbmenu's Home Menu exit, or `run_nro`), and counts against its thread limit: Uprising leaves 5 per run, so after many reloads in a row, start fresh with `run_nro`. Memory the app maps by other means (nvdrv buffers, shared memory) is freed by the services when their sessions close, which libnx does at exit.
 
+#### Telemetry from your homebrew
+`libkickstand/telemetry.c` and `telemetry.h` tell [`telemetry`](#telemetry) how the app runs. They work without the rest of libkickstand and need no linker flags: link `libkickstand.a`, or compile `telemetry.c` into the app.
+```c
+#include "telemetry.h"
+
+present();
+kickstand_frame();     // after every frame presented
+
+if (!something_to_draw())
+    kickstand_idle();  // only for apps that don't draw all the time: each time round the loop meanwhile
+```
+Rests of 50 ms and more are left out of the frame times; shorter ones are part of the frame, since a game that is done early waits too. The heap is `mallinfo()`'s count, read once a second. In Rust: `kickstand::telemetry::{frame, idle, heap}`, where the app gives the heap itself.
+
+**How it's read.** The app writes `<process id> <address>` in hexadecimal to `sdmc:/kickstand/telemetry` once, and keeps its numbers in a page of its own static data at that address (the layout is `Page` in `telemetry.c`; an app may also write it without this library). The sysmodule maps the page for a moment at each sample (`svcMapProcessMemory`), without debugging or pausing the app. While the running application has no such page, the sysmodule looks for the note every 5 s.
+
+To check it, run `kickstand run hello.nro -- --stay --draw`: it reports 60 fps for 2 s, then rests for 2 s, over and over.
+
 #### The next-load hook
 Without libkickstand, a few lines in your homebrew make `reload_nro` skip hbmenu and NetLoader altogether: just a file on the SD card and libnx's `envSetNextLoad`. (libkickstand does this for you, and the cleanup this can't.)
 
@@ -738,6 +755,29 @@ Report kernel resource-limit usage of the daemon's process group (memory, thread
 
 ---
 
+### `telemetry`
+Measure the running software: battery power, CPU load of each core, CPU/GPU/memory clocks, temperatures, application memory, frame rate, and the heap that homebrew publishes. The sysmodule samples into its own memory, so a recording doesn't pause the application or use the network or SD card. Needs the sysmodule (protocol 32).
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `action` | `string` | `"record"` | `record` (wait, then summary and CSV), `start` (return at once, e.g. to replay a macro), `status` (summary so far), `stop` (end it: summary and CSV). |
+| `seconds` | `number` | `30` / `3600` | How long to record (`record`: at most 300; `start`: ends by itself then). |
+| `interval_ms` | `integer` | `1000` | 250 to 60000. The console holds 3600 samples, so recordings over an hour get a longer one. |
+| `csv_path` | `string` | `~/Pictures/kickstand/csv-<unix time>.csv` | Where to save the samples on the PC. |
+| `on_demand` | `boolean` | `false` | The application draws only when something changed (`record`, `status`, `stop`): see frame rate below. |
+
+**Comparing power between builds.** Unplug the charger and take the console out of the dock (there's no power figure otherwise), and keep the brightness, Wi-Fi and starting battery level the same. Use `start`, `play_macro`, `stop` with the same macro, for several minutes. Don't take screenshots or run `profile` meanwhile.
+
+**Your own homebrew: libkickstand.** [Add its telemetry](#telemetry-from-your-homebrew) and the application reports frames, frame times and heap itself, without SaltyNX. It also says when it rests because there is nothing to draw, so the average and lows cover only the time it drew frame after frame, and the summary gives the rest separately. `on_demand` isn't needed.
+
+**Frame rate** otherwise comes from SaltyNX's NX-FPS block, so it needs SaltyNX, and its plugin in the game or homebrew that fills in the block. The average and lows are computed from the block's frame counter where it's kept (so a freeze counts), else from the rate it reports. "Slowest frame seen" covers only the last 10 frames before each sample, and is left out when the block gives all ten the same time, as homebrew that only counts frames does.
+
+Through SaltyNX, an application that draws only when something changed shows few frames, or none, while nothing moves. Use `on_demand` for it: the average then covers only the intervals with new frames, the summary says how much of the time had none, and there are no lows, since a slow second can't be told from one with little to draw.
+
+**Heap.** libnx homebrew takes all its memory at start, so the kernel's count can't show how much is allocated. libkickstand's telemetry reports it. Homebrew that uses SaltyNX can publish it right after its NX-FPS block in SaltyNX's shared memory, at offset 176 from the block's start, little-endian: `u32` magic `"HEAP"`, `u32` size (24), `u64` bytes used, `u64` bytes in all.
+
+---
+
 ### `keep_awake`
 Manage the console's keep-awake lease (indicated by a small Kickstand icon next to the Switch's clock). Every tool call automatically renews a 30-minute lease; after it expires, the console's normal auto-sleep settings resume.
 
@@ -814,6 +854,9 @@ kickstand grep --json -i error /kickstand/logs | jq -r '.matches[] | "\(.path):\
 | | `kickstand quit [--applet]` | Quit the running application from the home menu (HOME, Close software), or (`--applet`) close the Album. |
 | | `kickstand force-quit` | Terminate the running application at once (it can't save). |
 | | `kickstand app` | Show the currently running application and whether it is `hbloader`. |
+| **Measure** | `kickstand telemetry record [--seconds <n>] [--interval-ms <n>] [--csv <file>] [--on-demand]` | Record power, CPU load, clocks, temperatures, frame rate and heap; print a summary and save a CSV. |
+| | `kickstand telemetry start` / `status` / `stop` | Record while something else runs (a macro), then get the results. |
+| | `kickstand telemetry live [--interval-ms <n>]` | Print a line per sample until Ctrl-C (its Wi-Fi traffic adds to the power shown). |
 | **See & Play** | `kickstand watch [--bind 0.0.0.0]` | Serve a live web page (`http://127.0.0.1:8790`) streaming the console's screen and status. |
 | | `kickstand screenshot <file.jpg>` | Save a `1280x720` JPEG screenshot of the console. |
 | | `kickstand wait [change\|still]` | Wait until the screen (or `--region`) changes or stops changing. |

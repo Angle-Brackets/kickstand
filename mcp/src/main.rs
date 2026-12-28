@@ -25,6 +25,7 @@ mod project;
 mod questions;
 mod reload;
 mod symbolize;
+mod telemetry;
 mod tail;
 mod tools;
 mod transfer;
@@ -491,6 +492,12 @@ enum Command {
     IndicatorAt { x: u16, y: u16 },
     /// Resource limit usage of the daemon's group (for the sysmodule: all system processes)
     Resources,
+    /// Record battery power, CPU load per core, clocks, temperatures, memory, heap and frame rate on the
+    /// console, then summarize them and save a CSV.
+    Telemetry {
+        #[command(subcommand)]
+        action: TelemetryCmd,
+    },
     /// Warm-reboot into hekate: TARGET is "menu", "ums", or a hekate entry name or number. Without
     /// --yes, only lists the entries and says what would happen.
     Reboot {
@@ -510,6 +517,51 @@ enum Command {
         /// The console's name, as discovery reports it.
         #[arg(long, default_value = "Mock Switch")]
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TelemetryCmd {
+    /// Record for a while, then print the summary.
+    Record {
+        #[arg(long, default_value_t = 60.0)]
+        seconds: f64,
+        /// Time between samples (250 to 60000; default 1000, longer for recordings over an hour).
+        #[arg(long)]
+        interval_ms: Option<u32>,
+        /// Where to save the samples (default: ~/Pictures/kickstand/csv-<unix time>.csv).
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// The application draws only when something changed: leave the time without new frames out of the fps.
+        #[arg(long)]
+        on_demand: bool,
+    },
+    /// Start recording and return, e.g. to replay a macro meanwhile. It ends by itself after --seconds.
+    Start {
+        #[arg(long, default_value_t = 3600.0)]
+        seconds: f64,
+        #[arg(long)]
+        interval_ms: Option<u32>,
+    },
+    /// Summarize the recording so far without ending it.
+    Status {
+        /// The application draws only when something changed: leave the time without new frames out of the fps.
+        #[arg(long)]
+        on_demand: bool,
+    },
+    /// End the recording, summarize it and save its samples.
+    Stop {
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// The application draws only when something changed: leave the time without new frames out of the fps.
+        #[arg(long)]
+        on_demand: bool,
+    },
+    /// Print a line per sample until Ctrl-C. The Wi-Fi traffic adds to the power it shows: use `record` to
+    /// compare builds.
+    Live {
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u32,
     },
 }
 
@@ -1516,6 +1568,36 @@ async fn run(cli: Cli, command: Command) -> Result<()> {
         Command::KeepAwake { minutes } => {
             let left = client.keep_awake(minutes).await?;
             out.done(json!({ "remaining_s": left }), || describe_keep_awake(left));
+        }
+        Command::Telemetry { action } => {
+            let report = match action {
+                TelemetryCmd::Record { seconds, interval_ms, csv, on_demand } => {
+                    telemetry::start(&client, seconds, interval_ms).await?;
+                    if !out.json() {
+                        eprintln!("recording for {seconds} s (Ctrl-C leaves it running: fetch it with `kickstand telemetry stop`)");
+                    }
+                    tokio::time::sleep(telemetry::duration(seconds)).await;
+                    telemetry::finish(&client, csv, telemetry::Drawing::on_demand(on_demand)).await?
+                }
+                TelemetryCmd::Start { seconds, interval_ms } => {
+                    let page = telemetry::start(&client, seconds, interval_ms).await?;
+                    out.done(json!({ "interval_ms": page.interval_ms, "max_samples": page.max_samples }), || telemetry::started(&page));
+                    return Ok(());
+                }
+                TelemetryCmd::Status { on_demand } => telemetry::so_far(&client, telemetry::Drawing::on_demand(on_demand)).await?,
+                TelemetryCmd::Stop { csv, on_demand } => telemetry::finish(&client, csv, telemetry::Drawing::on_demand(on_demand)).await?,
+                TelemetryCmd::Live { interval_ms } => {
+                    return telemetry::live(&client, interval_ms, |sample, line| {
+                        if out.json() {
+                            out.event(serde_json::to_value(sample).unwrap_or_default());
+                        } else {
+                            println!("{line}");
+                        }
+                    })
+                    .await;
+                }
+            };
+            out.done(json!({ "summary": report.summary, "csv": report.csv }), || report.text());
         }
         Command::Resources => {
             let resources = client.resources().await?;

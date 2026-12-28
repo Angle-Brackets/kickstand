@@ -434,6 +434,17 @@ impl Client {
         }
     }
 
+    /// Sends a telemetry request ([`Request::TelemetryStart`], `TelemetryRead` or `TelemetryStop`).
+    pub async fn telemetry(&self, req: Request) -> Result<proto::TelemetryPage> {
+        match self.request(req).await? {
+            Response::Telemetry(page) => Ok(page),
+            Response::Error(e) if e.kind == proto::ErrorKind::Unsupported && !e.message.contains("sysmodule (the NRO") => Err(anyhow!(
+                "the Kickstand on this Switch is too old to record telemetry (it needs protocol 32): install this version's sysmodule"
+            )),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Reads one 4 KiB page of IRAM (sysmodule only; see [`Request::IramPeek`]).
     pub async fn iram_peek(&self, offset: u32) -> Result<Vec<u8>> {
         match self.request(Request::IramPeek { offset }).await? {

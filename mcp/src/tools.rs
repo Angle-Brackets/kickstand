@@ -584,6 +584,21 @@ pub struct ReloadNroArgs {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+pub struct TelemetryArgs {
+    /// "record" (default), "start", "status" or "stop".
+    pub action: Option<String>,
+    /// How long to record: default 30 for record (at most 300), 3600 for start (which ends by itself then).
+    pub seconds: Option<f64>,
+    /// Milliseconds between samples, 250 to 60000 (default 1000, longer for recordings over an hour).
+    pub interval_ms: Option<u32>,
+    /// Where record and stop save the samples on this PC (default: `~/Pictures/kickstand/csv-<unix time>.csv`).
+    pub csv_path: Option<String>,
+    /// For record, status and stop: the application draws only when something changed, so leave the time
+    /// without new frames out of the frame rate (default false: that time counts as a freeze).
+    pub on_demand: Option<bool>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct ProfileArgs {
     /// Sampling duration in seconds (default 3.0, range 0.1..=15.0).
     pub seconds: Option<f64>,
@@ -1305,6 +1320,31 @@ impl Tools {
     #[tool(description = "Resource limit usage of the daemon's group: memory, threads, events, transfer memories, sessions (current, peak, limit), plus the daemon's own memory. From the sysmodule this is the limit all system processes share, so it shows how close the system is to running out.")]
     async fn resources(&self) -> CallToolResult {
         let result = async { anyhow::Ok(crate::client::describe_resources(&self.client.resources().await?)) };
+        result.await.map_or_else(fail, ok)
+    }
+
+    #[tool(description = "Measure the running software on the console: battery power (mW), CPU load per core, CPU/GPU/memory clocks, temperatures, application memory, and frame rate (average, 1% low, slowest frame) and heap, from homebrew with libkickstand's telemetry or through SaltyNX. The console samples itself into memory, so it doesn't pause the game or use the network meanwhile. action \"record\" (default) records for `seconds` (at most 300) and returns the summary and a CSV on this PC. To measure while you drive the game: \"start\", then play_macro or input, then \"stop\". \"status\" summarizes what's recorded so far. For power, the charger must be unplugged (the summary warns), and compare runs with the same macro, screen brightness and battery level. Avoid other tools during a power recording (screenshots, profile): they use power too.")]
+    async fn telemetry(&self, Parameters(args): Parameters<TelemetryArgs>) -> CallToolResult {
+        let result = async {
+            let csv = args.csv_path.map(std::path::PathBuf::from);
+            let drawing = crate::telemetry::Drawing::on_demand(args.on_demand.unwrap_or(false));
+            match args.action.as_deref().unwrap_or("record") {
+                "record" => {
+                    let seconds = args.seconds.unwrap_or(30.0);
+                    anyhow::ensure!(seconds <= 300.0, "record takes at most 300 seconds: use start, and stop later");
+                    crate::telemetry::start(&self.client, seconds, args.interval_ms).await?;
+                    tokio::time::sleep(crate::telemetry::duration(seconds)).await;
+                    Ok(crate::telemetry::finish(&self.client, csv, drawing).await?.text())
+                }
+                "start" => {
+                    let page = crate::telemetry::start(&self.client, args.seconds.unwrap_or(3600.0), args.interval_ms).await?;
+                    Ok(crate::telemetry::started(&page))
+                }
+                "status" => Ok(crate::telemetry::so_far(&self.client, drawing).await?.text()),
+                "stop" => Ok(crate::telemetry::finish(&self.client, csv, drawing).await?.text()),
+                other => anyhow::bail!("unknown action {other:?}: record, start, status or stop"),
+            }
+        };
         result.await.map_or_else(fail, ok)
     }
 

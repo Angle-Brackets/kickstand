@@ -65,6 +65,9 @@ pub trait DebugMonitorExtInterface {
     /// `pmdmntGetApplicationProcessId` (id 4 on 5.0+): the running application, or an error if none is.
     #[ipc_rid(4)]
     fn get_application_process_id(&self) -> u64;
+    /// Atmosphère's `AtmosphereGetProcessInfo`, which here also gives a handle to the process.
+    #[ipc_rid(65000)]
+    fn atmosphere_get_process_info(&self, pid: u64) -> (nx::ipc::sf::CopyHandle, ProcessInfo);
 }
 
 nx::ipc_client_define_client_default!(DebugMonitorExtService);
@@ -189,6 +192,24 @@ impl Watcher {
     /// The running application's pid, if one runs.
     pub fn application_pid(&self) -> Option<u64> {
         self.0.get_application_process_id().ok()
+    }
+
+    /// Memory `pid` uses and may use, in bytes, as the kernel counts it. Doesn't stop or debug it.
+    pub fn memory(&self, pid: u64) -> Result<(u64, u64)> {
+        use nx::svc::{self, InfoId};
+        self.with_process(pid, |process| {
+            let read = |id| svc::get_info(id, process, 0);
+            Ok((read(InfoId::UsedMemorySize)?, read(InfoId::TotalMemorySize)?))
+        })
+    }
+
+    /// Calls `f` with a handle to `pid`, which is closed after: an open one would hold on to the process once
+    /// it exits.
+    pub fn with_process<T>(&self, pid: u64, f: impl FnOnce(nx::svc::Handle) -> Result<T>) -> Result<T> {
+        let (process, _) = self.0.atmosphere_get_process_info(pid)?;
+        let result = f(process.handle);
+        let _ = nx::svc::close_handle(process.handle);
+        result
     }
 
     /// Whether `program_id` is running.

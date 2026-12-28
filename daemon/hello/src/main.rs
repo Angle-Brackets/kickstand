@@ -4,7 +4,8 @@
 //!
 //! With `--stay` it keeps running until + is pressed or Kickstand asks it to quit, and it is the reference for
 //! libkickstand in Rust (`libkickstand/rust`): `kickstand reload hello.nro -- --stay` swaps in a new build with
-//! no button press. `--thread` also starts a thread that never ends, which libkickstand pauses at exit.
+//! no button press. `--draw` also tells telemetry of 60 frames a second for 2 s, then of a rest for 2 s, over and
+//! over, to check `kickstand telemetry` against known numbers. `--thread` also starts a thread that never ends, which libkickstand pauses at exit.
 
 #![no_std]
 #![no_main]
@@ -94,6 +95,13 @@ fn wait_for_plus() {
         return;
     };
     let mut players = [ctx.get_player(hid::NpadIdType::No1), ctx.get_player(hid::NpadIdType::Handheld)];
+    let draw = nxlink::args().any(|a| a == "--draw");
+    let second = nx::arm::get_system_tick_frequency();
+    let start = nx::arm::get_system_tick();
+    if draw {
+        kickstand::telemetry::heap(10 << 20, 100 << 20);
+    }
+    let mut next = start;
     loop {
         if players.iter_mut().any(|p| p.get_buttons_down().contains(hid::NpadButton::Plus())) {
             return;
@@ -102,7 +110,19 @@ fn wait_for_plus() {
             println!("Kickstand asked to quit");
             return;
         }
-        let _ = svc::sleep_thread(16_000_000);
+        if draw {
+            if (nx::arm::get_system_tick() - start) / second % 4 < 2 {
+                kickstand::telemetry::frame();
+            } else {
+                kickstand::telemetry::idle();
+            }
+            // To the next 60th of a second, or on from now after a hold-up.
+            let now = nx::arm::get_system_tick();
+            next = (next + second / 60).max(now);
+            let _ = svc::sleep_thread(((next - now) * 1_000_000_000 / second) as i64);
+        } else {
+            let _ = svc::sleep_thread(16_000_000);
+        }
     }
 }
 

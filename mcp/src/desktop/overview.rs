@@ -90,6 +90,7 @@ const TOOLS: &[Area] = &[
             ("status", "What's running, a fatal error, keep-awake, other agents, and a small screenshot"),
             ("ping", "Check the Switch answers"),
             ("resources", "Memory use of the background service"),
+            ("telemetry", "Record battery power, CPU load, clocks, temperatures, frame rate and heap"),
             ("keep_awake", "Keep the screen on past 30 minutes, or let it sleep"),
             ("sysmodule", "Install or restart the background service"),
             ("hekate_entries", "hekate's boot entries"),

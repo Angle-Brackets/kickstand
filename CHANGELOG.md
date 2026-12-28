@@ -2,6 +2,13 @@
 
 All notable changes to Kickstand are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Telemetry (`telemetry`, `kickstand telemetry`)** (protocol 32): records battery current, voltage and charge (MAX17050), CPU load per core, clocks, temperatures, application memory, and frame rate and heap on the console, then summarizes them (average power and energy, 1% low fps, heap trend) and saves a CSV. `live` prints them as they come. `--on-demand` is for applications that draw only when something changed.
+- **libkickstand reports frames, frame times and heap** (`telemetry.h`, `kickstand::telemetry` in Rust), so telemetry needs no SaltyNX for your own homebrew, and tells rests from slow frames. SaltyNX's NX-FPS block is used for everything else.
+- The sysmodule may now run on every core (it was core 3 only): a core's idle time can only be read from that core. Only the telemetry thread uses it, and only while recording.
+
 ## [0.1.2] - 2026-11-13
 
 ### Added
