@@ -34,3 +34,6 @@ Local changes (worth upstreaming):
 8. `rrt0` stops the loader info string at its first NUL. hbloader passes its whole buffer (`nx-hbloader 2.4.5`,
    a NUL, then a quotation C callers never see, since libnx's `envGetLoaderInfo` is read as a C string), so
    `hbl::get_loader_info()` returned the quotation too.
+9. `mod0.s` adds libnx's `LNY2` marker (ABI revision 1) at MOD0+0x34. Without it hbmenu says "This application
+   does not support the current ABI" (the 21.0.0 TLS change). `LNY0`/`LNY1` are zero-filled, as the linker
+   script has no GOT/RELRO symbols.
